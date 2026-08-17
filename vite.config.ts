@@ -30,6 +30,11 @@ export default defineConfig(({ mode }): UserConfig => {
   return {
     plugins: [react()],
     build: {
+      // Chrome will not reuse a preloaded chrome-extension:// module
+      // ("cross-world extension resource mismatch"), so the hint only
+      // double-fetches the chunk and logs console warnings. Chunks are
+      // static imports of the entry and load from disk either way.
+      modulePreload: false,
       rollupOptions: {
         input: {
           index: './index.html',

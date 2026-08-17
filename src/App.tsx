@@ -83,8 +83,18 @@ export function App() {
   return (
     <div className="app">
       <header className="app-header">
-        <h1>Voice Dictation</h1>
-        <p>Configure speech-to-text, the rewrite model, and your writing styles.</p>
+        <div className="app-header-row">
+          <div>
+            <h1>Voice Dictation</h1>
+            <p>Configure speech-to-text, the rewrite model, and your writing styles.</p>
+          </div>
+          <div className="app-actions">
+            <button type="button" className="primary" onClick={onSave}>
+              Save
+            </button>
+            {savedAt && <span className="saved">Saved</span>}
+          </div>
+        </div>
       </header>
 
       <section className="card">
@@ -215,13 +225,6 @@ export function App() {
           ))}
         </div>
       </section>
-
-      <footer className="app-footer">
-        <button type="button" className="primary" onClick={onSave}>
-          Save settings
-        </button>
-        {savedAt && <span className="saved">Saved</span>}
-      </footer>
     </div>
   )
 }
