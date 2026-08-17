@@ -13,8 +13,28 @@ import {
 } from "./messaging/messages";
 
 // Upper bound on each provider call so a hung request cannot leave the overlay
-// stuck on "Processing..." forever.
-const REQUEST_TIMEOUT_MS = 30_000;
+// stuck on "Processing..." forever. The budget scales with the size of the work
+// (audio payload for STT, character count for the LLM prompt) so large clips and
+// long transcripts get proportionally more time, while a hard ceiling still
+// guarantees the overlay never hangs indefinitely.
+const BASE_TIMEOUT_MS = 30_000;
+const MAX_TIMEOUT_MS = 180_000;
+
+function clampTimeout(ms: number): number {
+  return Math.min(MAX_TIMEOUT_MS, Math.max(BASE_TIMEOUT_MS, Math.round(ms)));
+}
+
+// STT time grows with how much audio has to be uploaded and transcribed: +20s
+// per megabyte on top of the base budget.
+function sttTimeoutMs(audioBytes: number): number {
+  return clampTimeout(BASE_TIMEOUT_MS + (audioBytes / (1024 * 1024)) * 20_000);
+}
+
+// LLM time grows with the amount of text to rewrite: +12s per 1,000 characters
+// of input on top of the base budget.
+function llmTimeoutMs(chars: number): number {
+  return clampTimeout(BASE_TIMEOUT_MS + (chars / 1000) * 12_000);
+}
 
 chrome.commands.onCommand.addListener((command, tab) => {
   if (command !== COMMANDS.VOICE_WRITE || !tab?.id) {
@@ -73,6 +93,20 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 // content script's execution context.
 async function handleGetOverlayConfig(): Promise<GetOverlayConfigResponse> {
   const settings = await getSettings();
+
+  // Report which selected providers are missing a key so the overlay can block
+  // recording up front instead of failing after the user records a clip.
+  const missingKeys: string[] = [];
+  if (!settings.apiKeys[settings.sttProvider]?.trim()) {
+    missingKeys.push(settings.sttProvider);
+  }
+  if (!settings.apiKeys[settings.llmProvider]?.trim()) {
+    // Avoid a duplicate label when STT and LLM share the same provider.
+    if (!missingKeys.includes(settings.llmProvider)) {
+      missingKeys.push(settings.llmProvider);
+    }
+  }
+
   return {
     ok: true,
     config: {
@@ -82,6 +116,7 @@ async function handleGetOverlayConfig(): Promise<GetOverlayConfigResponse> {
         description: style.description,
       })),
       defaultStyleId: settings.defaultStyleId,
+      missingKeys,
     },
   };
 }
@@ -117,14 +152,18 @@ async function handleTranscribeAndImprove(
   const stt = getSttProvider(settings.sttProvider);
   const sttModel =
     settings.models[settings.sttProvider]?.trim() || stt.defaultModel;
-  const transcript = await withTimeout("Speech-to-text request", (signal) =>
-    stt.transcribe({
-      audio: base64ToBytes(request.audioBase64),
-      mimeType: request.mimeType,
-      apiKey: sttKey,
-      model: sttModel,
-      signal,
-    }),
+  const audio = base64ToBytes(request.audioBase64);
+  const transcript = await withTimeout(
+    "Speech-to-text request",
+    sttTimeoutMs(audio.length),
+    (signal) =>
+      stt.transcribe({
+        audio,
+        mimeType: request.mimeType,
+        apiKey: sttKey,
+        model: sttModel,
+        signal,
+      }),
   );
 
   if (!transcript) {
@@ -143,14 +182,17 @@ async function handleTranscribeAndImprove(
   try {
     const processed = parseStyleOutput(
       style.id,
-      await withTimeout("Text-improvement request", (signal) =>
-        llm.improve({
-          text: transcript,
-          systemPrompt: style.systemPrompt,
-          apiKey: llmKey,
-          model,
-          signal,
-        }),
+      await withTimeout(
+        "Text-improvement request",
+        llmTimeoutMs(transcript.length),
+        (signal) =>
+          llm.improve({
+            text: transcript,
+            systemPrompt: style.systemPrompt,
+            apiKey: llmKey,
+            model,
+            signal,
+          }),
       ),
     );
     return { ok: true, transcript, ...processed };
@@ -184,14 +226,17 @@ async function handleImproveText(
     settings.models[settings.llmProvider]?.trim() || llm.defaultModel;
   const processed = parseStyleOutput(
     style.id,
-    await withTimeout("Text-improvement request", (signal) =>
-      llm.improve({
-        text: request.text,
-        systemPrompt: style.systemPrompt,
-        apiKey: llmKey,
-        model,
-        signal,
-      }),
+    await withTimeout(
+      "Text-improvement request",
+      llmTimeoutMs(request.text.length),
+      (signal) =>
+        llm.improve({
+          text: request.text,
+          systemPrompt: style.systemPrompt,
+          apiKey: llmKey,
+          model,
+          signal,
+        }),
     ),
   );
 
@@ -199,9 +244,10 @@ async function handleImproveText(
 }
 
 // Runs an abortable async task, aborting (and reporting a clear error) if it
-// exceeds REQUEST_TIMEOUT_MS. Always clears the timer to avoid leaks.
+// exceeds timeoutMs. Always clears the timer to avoid leaks.
 async function withTimeout<T>(
   label: string,
+  timeoutMs: number,
   run: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const controller = new AbortController();
@@ -209,14 +255,14 @@ async function withTimeout<T>(
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, REQUEST_TIMEOUT_MS);
+  }, timeoutMs);
 
   try {
     return await run(controller.signal);
   } catch (error) {
     if (timedOut) {
       throw new Error(
-        `${label} timed out after ${REQUEST_TIMEOUT_MS / 1000}s. Please try again.`,
+        `${label} timed out after ${Math.round(timeoutMs / 1000)}s. Please try again.`,
         { cause: error },
       );
     }

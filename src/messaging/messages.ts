@@ -37,6 +37,10 @@ export type OverlayStyle = {
 export type OverlayConfig = {
   styles: OverlayStyle[];
   defaultStyleId: string;
+  // Provider names (e.g. "deepgram", "openai") that are selected but have no
+  // API key configured. Empty means the pipeline is ready to record. The
+  // overlay uses this to block recording before any audio is captured.
+  missingKeys: string[];
 };
 
 export type GetOverlayConfigResponse =

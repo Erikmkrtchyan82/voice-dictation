@@ -34,6 +34,7 @@ const MAX_AUDIO_BYTES = 20 * 1024 * 1024;
 const FALLBACK_CONFIG: OverlayConfig = {
   styles: [{ id: "plain", label: "Plain", description: "" }],
   defaultStyleId: "plain",
+  missingKeys: [],
 };
 
 type RecordingSession = {
@@ -247,6 +248,15 @@ function buildOverlay(config: OverlayConfig): HTMLElement {
     overlay,
     overlay.querySelector<HTMLElement>(".vd-header")!,
   );
+
+  // Block recording entirely when a required provider has no API key: there is
+  // nothing the pipeline can do with the audio, so surface the fix up front
+  // instead of letting the user record a clip that will only fail afterwards.
+  if (config.missingKeys.length > 0) {
+    elements.recordButton.disabled = true;
+    const providers = config.missingKeys.join(" and ");
+    elements.status.textContent = `Add an API key for ${providers} in the extension settings before recording.`;
+  }
 
   return overlay;
 }
@@ -481,7 +491,11 @@ async function processSavedRecording(elements: OverlayElements) {
     if ("transcript" in response && response.transcript && savedRecording) {
       savedRecording.transcript = response.transcript;
     }
-    warn("Background returned an error", response?.error ?? "(none)");
+    // Handled, user-facing failures (timeout, missing key, no speech, provider
+    // errors) are expected outcomes, not extension bugs. Log at debug level so
+    // they stay visible in page DevTools but are NOT collected into the
+    // chrome://extensions "Errors" panel (which captures console.warn/error).
+    log("Background returned an error", response?.error ?? "(none)");
 
     // A "no speech" result means the recorded audio has nothing to transcribe,
     // so retrying "Generate again" would re-run the identical failing STT call.
