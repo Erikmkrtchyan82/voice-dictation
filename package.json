@@ -15,7 +15,8 @@
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "verify:extension": "node scripts/verify-extension.mjs"
   },
   "dependencies": {
     "react": "^19.0.0",
