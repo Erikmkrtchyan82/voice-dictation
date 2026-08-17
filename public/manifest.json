@@ -3,7 +3,7 @@
   "name": "Voice Dictation",
   "version": "1.0.0",
   "description": "Dictate anywhere: press a shortcut, speak, and the transcript is improved by an LLM and inserted where you are typing (or copied to the clipboard).",
-  "permissions": ["storage", "scripting", "activeTab", "clipboardWrite", "commands"],
+  "permissions": ["storage", "activeTab", "clipboardWrite", "commands"],
   "host_permissions": [
     "https://api.deepgram.com/*",
     "https://api.openai.com/*",
@@ -23,7 +23,8 @@
   "commands": {
     "voice-write": {
       "suggested_key": {
-        "default": "Ctrl+Shift+S"
+        "default": "Ctrl+Shift+S",
+        "mac": "Command+Shift+S"
       },
       "description": "Start voice dictation"
     }
@@ -32,5 +33,11 @@
   "action": {
     "default_popup": "index.html",
     "default_title": "Voice Dictation settings"
+  },
+  "icons": {
+    "16": "icon16.png",
+    "32": "icon32.png",
+    "48": "icon48.png",
+    "128": "icon128.png"
   }
 }
