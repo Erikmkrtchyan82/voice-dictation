@@ -63,6 +63,36 @@
   font-size: 11px;
 }
 
+.secret-input {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.secret-input input {
+  padding-right: 40px;
+}
+
+.secret-toggle {
+  position: absolute;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+}
+
+.secret-toggle:hover {
+  background: rgba(15, 23, 42, 0.06);
+  color: #334155;
+}
+
 input,
 select,
 textarea {

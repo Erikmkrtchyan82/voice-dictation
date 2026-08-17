@@ -1,112 +1,232 @@
-import { getSettings } from './lib/storage'
-import { getSttProvider } from './lib/providers/stt'
-import { getLlmProvider } from './lib/providers/llm'
-import type {
-  TranscribeAndImproveRequest,
-  TranscribeAndImproveResponse,
-} from './lib/types'
+import { getSettings } from "./settings/storage";
+import { getSttProvider, getLlmProvider } from "./providers";
+import { base64ToBytes } from "./utils/base64";
+import { parseStyleOutput } from "./styles/catalog";
+import {
+  COMMANDS,
+  MESSAGES,
+  type GetOverlayConfigResponse,
+  type ImproveTextRequest,
+  type ImproveTextResponse,
+  type TranscribeAndImproveRequest,
+  type TranscribeAndImproveResponse,
+} from "./messaging/messages";
 
-const VOICE_WRITE_COMMAND = 'voice-write'
+// Upper bound on each provider call so a hung request cannot leave the overlay
+// stuck on "Processing..." forever.
+const REQUEST_TIMEOUT_MS = 30_000;
 
 chrome.commands.onCommand.addListener((command, tab) => {
-  if (command !== VOICE_WRITE_COMMAND || !tab?.id) {
-    return
+  if (command !== COMMANDS.VOICE_WRITE || !tab?.id) {
+    return;
   }
-  triggerVoiceWrite(tab.id)
-})
+  triggerVoiceWrite(tab.id);
+});
 
-// Ask the content script to open the recording overlay. If it isn't present
-// yet (e.g. a tab loaded before the extension), inject it and retry once.
+// Ask the content script (injected declaratively via the manifest on every
+// page load) to open the recording overlay. Tabs that were already open before
+// the extension was installed/reloaded won't have the content script yet and
+// must be refreshed once; there is deliberately no on-the-fly injection here,
+// so the script is only ever loaded a single time per page.
 function triggerVoiceWrite(tabId: number) {
-  chrome.tabs.sendMessage(tabId, { type: 'startVoiceWrite' }, () => {
-    if (!chrome.runtime.lastError) {
-      return
-    }
-    chrome.scripting.executeScript(
-      { target: { tabId }, files: ['content.js'] },
-      () => {
-        if (chrome.runtime.lastError) {
-          console.warn('Could not inject content script:', chrome.runtime.lastError.message)
-          return
-        }
-        chrome.tabs.sendMessage(tabId, { type: 'startVoiceWrite' })
-      }
-    )
-  })
+  chrome.tabs.sendMessage(tabId, { type: MESSAGES.START_VOICE_WRITE }, () => {
+    // Reading lastError suppresses the "Unchecked runtime.lastError" warning
+    // when the tab has no content script (e.g. opened before install, or a
+    // non-scriptable page like chrome://).
+    void chrome.runtime.lastError;
+  });
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === 'transcribe-and-improve') {
+  if (message?.type === MESSAGES.TRANSCRIBE_AND_IMPROVE) {
     handleTranscribeAndImprove(message as TranscribeAndImproveRequest)
       .then(sendResponse)
       .catch((error: unknown) => {
-        sendResponse({ ok: false, error: errorMessage(error) })
-      })
-    return true // keep the message channel open for the async response
+        sendResponse({ ok: false, error: errorMessage(error) });
+      });
+    return true; // keep the message channel open for the async response
   }
-  return undefined
-})
+
+  if (message?.type === MESSAGES.GET_OVERLAY_CONFIG) {
+    handleGetOverlayConfig()
+      .then(sendResponse)
+      .catch((error: unknown) => {
+        sendResponse({ ok: false, error: errorMessage(error) });
+      });
+    return true;
+  }
+
+  if (message?.type === MESSAGES.IMPROVE_TEXT) {
+    handleImproveText(message as ImproveTextRequest)
+      .then(sendResponse)
+      .catch((error: unknown) => {
+        sendResponse({ ok: false, error: errorMessage(error) });
+      });
+    return true;
+  }
+
+  return undefined;
+});
+
+// Returns only what the overlay needs to render (style labels + default). API
+// keys and system prompts are deliberately withheld so they never enter the
+// content script's execution context.
+async function handleGetOverlayConfig(): Promise<GetOverlayConfigResponse> {
+  const settings = await getSettings();
+  return {
+    ok: true,
+    config: {
+      styles: settings.styles.map((style) => ({
+        id: style.id,
+        label: style.label,
+        description: style.description,
+      })),
+      defaultStyleId: settings.defaultStyleId,
+    },
+  };
+}
 
 async function handleTranscribeAndImprove(
-  request: TranscribeAndImproveRequest
+  request: TranscribeAndImproveRequest,
 ): Promise<TranscribeAndImproveResponse> {
-  const settings = await getSettings()
+  const settings = await getSettings();
 
-  const sttKey = settings.apiKeys[settings.sttProvider]?.trim()
+  const sttKey = settings.apiKeys[settings.sttProvider]?.trim();
   if (!sttKey) {
     return {
       ok: false,
       error: `No API key set for the ${settings.sttProvider} STT provider. Open the extension settings to add one.`,
-    }
+    };
   }
 
-  const llmKey = settings.apiKeys[settings.llmProvider]?.trim()
+  const llmKey = settings.apiKeys[settings.llmProvider]?.trim();
   if (!llmKey) {
     return {
       ok: false,
       error: `No API key set for the ${settings.llmProvider} LLM provider. Open the extension settings to add one.`,
-    }
+    };
   }
 
   const style =
-    settings.styles.find((item) => item.id === request.styleId) ?? settings.styles[0]
+    settings.styles.find((item) => item.id === request.styleId) ??
+    settings.styles[0];
   if (!style) {
-    return { ok: false, error: 'No writing styles are configured.' }
+    return { ok: false, error: "No writing styles are configured." };
   }
 
-  const stt = getSttProvider(settings.sttProvider)
-  const transcript = await stt.transcribe({
-    audio: base64ToBytes(request.audioBase64),
-    mimeType: request.mimeType,
-    apiKey: sttKey,
-  })
+  const stt = getSttProvider(settings.sttProvider);
+  const sttModel =
+    settings.models[settings.sttProvider]?.trim() || stt.defaultModel;
+  const transcript = await withTimeout("Speech-to-text request", (signal) =>
+    stt.transcribe({
+      audio: base64ToBytes(request.audioBase64),
+      mimeType: request.mimeType,
+      apiKey: sttKey,
+      model: sttModel,
+      signal,
+    }),
+  );
 
   if (!transcript) {
-    return { ok: false, error: 'No speech was detected. Please try again.' }
+    // Flag this so the overlay can steer the user to record a fresh clip
+    // instead of retrying transcription on the same (speechless) audio.
+    return {
+      ok: false,
+      error: "No speech was detected. Please try again.",
+      noSpeech: true,
+    };
   }
 
-  const llm = getLlmProvider(settings.llmProvider)
-  const model = settings.models[settings.llmProvider]?.trim() || llm.defaultModel
-  const improved = await llm.improve({
-    text: transcript,
-    systemPrompt: style.systemPrompt,
-    apiKey: llmKey,
-    model,
-  })
-
-  return { ok: true, transcript, improved }
+  const llm = getLlmProvider(settings.llmProvider);
+  const model =
+    settings.models[settings.llmProvider]?.trim() || llm.defaultModel;
+  try {
+    const processed = parseStyleOutput(
+      style.id,
+      await withTimeout("Text-improvement request", (signal) =>
+        llm.improve({
+          text: transcript,
+          systemPrompt: style.systemPrompt,
+          apiKey: llmKey,
+          model,
+          signal,
+        }),
+      ),
+    );
+    return { ok: true, transcript, ...processed };
+  } catch (error) {
+    return { ok: false, error: errorMessage(error), transcript };
+  }
 }
 
-function base64ToBytes(base64: string): Uint8Array {
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
+async function handleImproveText(
+  request: ImproveTextRequest,
+): Promise<ImproveTextResponse> {
+  const settings = await getSettings();
+
+  const llmKey = settings.apiKeys[settings.llmProvider]?.trim();
+  if (!llmKey) {
+    return {
+      ok: false,
+      error: `No API key set for the ${settings.llmProvider} LLM provider. Open the extension settings to add one.`,
+    };
   }
-  return bytes
+
+  const style =
+    settings.styles.find((item) => item.id === request.styleId) ??
+    settings.styles[0];
+  if (!style) {
+    return { ok: false, error: "No writing styles are configured." };
+  }
+
+  const llm = getLlmProvider(settings.llmProvider);
+  const model =
+    settings.models[settings.llmProvider]?.trim() || llm.defaultModel;
+  const processed = parseStyleOutput(
+    style.id,
+    await withTimeout("Text-improvement request", (signal) =>
+      llm.improve({
+        text: request.text,
+        systemPrompt: style.systemPrompt,
+        apiKey: llmKey,
+        model,
+        signal,
+      }),
+    ),
+  );
+
+  return { ok: true, ...processed };
+}
+
+// Runs an abortable async task, aborting (and reporting a clear error) if it
+// exceeds REQUEST_TIMEOUT_MS. Always clears the timer to avoid leaks.
+async function withTimeout<T>(
+  label: string,
+  run: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, REQUEST_TIMEOUT_MS);
+
+  try {
+    return await run(controller.signal);
+  } catch (error) {
+    if (timedOut) {
+      throw new Error(
+        `${label} timed out after ${REQUEST_TIMEOUT_MS / 1000}s. Please try again.`,
+        { cause: error },
+      );
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message
-  return String(error)
+  if (error instanceof Error) return error.message;
+  return String(error);
 }

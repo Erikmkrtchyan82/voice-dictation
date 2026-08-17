@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react'
-import type { Settings, Style } from './lib/types'
-import { getSettings, saveSettings, defaultSettings } from './lib/storage'
-import { STT_PROVIDER_LIST } from './lib/providers/stt'
-import { LLM_PROVIDER_LIST } from './lib/providers/llm'
+import type { Settings, Style } from './settings/types'
+import { getSettings, saveSettings, defaultSettings } from './settings/storage'
+import { listSttProviders, listLlmProviders } from './providers'
 import './App.css'
+
+const STT_PROVIDER_LIST = listSttProviders()
+const LLM_PROVIDER_LIST = listLlmProviders()
 
 function makeStyleId(existing: Style[]): string {
   let id = `style-${Date.now()}`
@@ -76,6 +78,7 @@ export function App() {
   }
 
   const selectedLlm = LLM_PROVIDER_LIST.find((p) => p.id === settings.llmProvider)
+  const selectedStt = STT_PROVIDER_LIST.find((p) => p.id === settings.sttProvider)
 
   return (
     <div className="app">
@@ -101,13 +104,21 @@ export function App() {
         </label>
         <label className="field">
           <span>{sttLabel(settings.sttProvider)} API key</span>
-          <input
-            type="password"
-            autoComplete="off"
+          <SecretInput
             placeholder="Paste your STT API key"
             value={settings.apiKeys[settings.sttProvider] ?? ''}
-            onChange={(e) => setApiKey(settings.sttProvider, e.target.value)}
+            onChange={(value) => setApiKey(settings.sttProvider, value)}
           />
+        </label>
+        <label className="field">
+          <span>Model</span>
+          <input
+            type="text"
+            placeholder={selectedStt?.defaultModel}
+            value={settings.models[settings.sttProvider] ?? ''}
+            onChange={(e) => setModel(settings.sttProvider, e.target.value)}
+          />
+          <small>Leave blank to use the default ({selectedStt?.defaultModel}).</small>
         </label>
       </section>
 
@@ -128,12 +139,10 @@ export function App() {
         </label>
         <label className="field">
           <span>{selectedLlm?.label} API key</span>
-          <input
-            type="password"
-            autoComplete="off"
+          <SecretInput
             placeholder="Paste your LLM API key"
             value={settings.apiKeys[settings.llmProvider] ?? ''}
-            onChange={(e) => setApiKey(settings.llmProvider, e.target.value)}
+            onChange={(value) => setApiKey(settings.llmProvider, value)}
           />
         </label>
         <label className="field">
@@ -219,4 +228,59 @@ export function App() {
 
 function sttLabel(id: string): string {
   return STT_PROVIDER_LIST.find((provider) => provider.id === id)?.label ?? id
+}
+
+function SecretInput({
+  value,
+  onChange,
+  placeholder,
+}: {
+  value: string
+  onChange: (value: string) => void
+  placeholder: string
+}) {
+  const [visible, setVisible] = useState(false)
+
+  return (
+    <div className="secret-input">
+      <input
+        type={visible ? 'text' : 'password'}
+        autoComplete="off"
+        placeholder={placeholder}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      <button
+        type="button"
+        className="secret-toggle"
+        aria-label={visible ? 'Hide API key' : 'Show API key'}
+        aria-pressed={visible}
+        onClick={() => setVisible((current) => !current)}
+      >
+        {visible ? <EyeOffIcon /> : <EyeIcon />}
+      </button>
+    </div>
+  )
+}
+
+function EyeIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M12 5C7 5 2.73 8.11 1 12c1.73 3.89 6 7 11 7s9.27-3.11 11-7c-1.73-3.89-6-7-11-7zm0 11.5A4.5 4.5 0 1 1 12 8a4.5 4.5 0 0 1 0 9.5z"
+      />
+    </svg>
+  )
+}
+
+function EyeOffIcon() {
+  return (
+    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="currentColor"
+        d="M12 7c2.76 0 5 2.24 5 5 0 .65-.13 1.26-.36 1.83l2.92 2.92c1.51-1.26 2.7-2.89 3.43-4.75-1.73-3.89-6-7-11-7-1.4 0-2.74.25-3.98.7l2.16 2.16C10.74 7.13 11.35 7 12 7zM2 4.27l2.28 2.28.46.46A11.804 11.804 0 0 0 1 12c1.73 3.89 6 7 11 7 1.55 0 3.03-.3 4.38-.84l.42.42L19.73 22 21 20.73 3.27 3 2 4.27zM7.53 9.8l1.55 1.55c-.05.33-.08.67-.08 1.02 0 2.48 2.02 4.5 4.5 4.5.35 0 .69-.03 1.02-.08l1.55 1.55A7.028 7.028 0 0 1 12 17.5c-2.76 0-5-2.24-5-5 0-1.74.89-3.27 2.24-4.17z"
+      />
+    </svg>
+  )
 }
